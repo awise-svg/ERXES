@@ -1,18 +1,32 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { pluginsConfigState } from 'ui-modules';
 import { ISearchProvider } from 'erxes-ui';
 import { validateSearchProviders } from '@/search/utils/composeSearchDocument';
 import { CORE_SEARCH_PROVIDERS } from '@/search/providers/coreSearchProviders';
+import { TSearchProviderCategory } from '@/search/types/GlobalSearch';
 
 const MAX_QUARANTINE_RETRIES = 3;
+
+const CORE_PROVIDER_CATEGORIES: Record<string, TSearchProviderCategory> = {
+  'core-modules': 'core-modules',
+  settings: 'settings',
+};
+
+export type TSearchProviderWithCategory = ISearchProvider & {
+  category: TSearchProviderCategory;
+};
+
+const resolveProviderCategory = (key: string): TSearchProviderCategory =>
+  CORE_PROVIDER_CATEGORIES[key] ?? 'plugins';
 
 export const useSearchProviders = () => {
   const pluginsConfig = useAtomValue(pluginsConfigState);
   const [quarantinedFields, setQuarantinedFields] = useState<Set<string>>(
     new Set(),
   );
-  const [retryCount, setRetryCount] = useState(0);
+  const retryCount = useRef(0);
+  const quarantinedFieldsRef = useRef<Set<string>>(new Set());
 
   const providers = useMemo(() => {
     const fromPlugins = Object.values(pluginsConfig ?? {}).flatMap(
@@ -28,6 +42,7 @@ export const useSearchProviders = () => {
     return validated
       .map((provider) => ({
         ...provider,
+        category: resolveProviderCategory(provider.key),
         selections: provider.selections.filter(
           (selection) => !quarantinedFields.has(selection.field),
         ),
@@ -39,29 +54,29 @@ export const useSearchProviders = () => {
       );
   }, [pluginsConfig, quarantinedFields]);
 
-  const quarantineFields = useCallback(
-    (fields: string[]) => {
-      if (fields.length === 0 || retryCount >= MAX_QUARANTINE_RETRIES) {
-        return;
-      }
+  const quarantineFields = useCallback((fields: string[]) => {
+    if (fields.length === 0 || retryCount.current >= MAX_QUARANTINE_RETRIES) {
+      return;
+    }
 
-      setQuarantinedFields((prev) => {
-        const next = new Set(prev);
-        let changed = false;
+    const next = new Set(quarantinedFieldsRef.current);
 
-        for (const field of fields) {
-          if (!next.has(field)) {
-            next.add(field);
-            changed = true;
-          }
-        }
+    for (const field of fields) {
+      next.add(field);
+    }
 
-        return changed ? next : prev;
-      });
-      setRetryCount((prev) => prev + 1);
-    },
-    [retryCount],
-  );
+    if (next.size === quarantinedFieldsRef.current.size) {
+      return;
+    }
 
-  return { providers, quarantineFields };
+    quarantinedFieldsRef.current = next;
+    retryCount.current += 1;
+    setQuarantinedFields(next);
+  }, []);
+
+  return {
+    providers,
+    quarantineFields,
+    canQuarantineFields: retryCount.current < MAX_QUARANTINE_RETRIES,
+  };
 };
